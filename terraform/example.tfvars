@@ -73,3 +73,46 @@ scheduled_jobs = {
     enabled = true
   }
 }
+
+# =============================================================================
+# File Watches (SMA Resource Manager replacement)
+# =============================================================================
+# Monitor SFTP directories for new files and trigger jobs when files arrive
+
+file_watches = {
+  # Example: Watch for vendor files and trigger processing
+  "vendor-files" = {
+    description    = "Watch for new vendor CSV files"
+    schedule       = "rate(5 minutes)"
+    secret_name    = "sftp/vendor-server"
+    path           = "/outbound"
+    patterns       = ["VENDOR_*.csv", "VENDOR_*.txt"]
+    trigger_job_id = "process-vendor-file"
+    stable_seconds = 60 # Wait 60 seconds for file to finish uploading
+    enabled        = true
+  }
+
+  # Example: Watch for bank statement files
+  "bank-statements" = {
+    description    = "Watch for daily bank statement files"
+    schedule       = "rate(15 minutes)"
+    secret_name    = "sftp/bank-server"
+    path           = "/statements"
+    patterns       = ["STMT_*.csv"]
+    trigger_job_id = "import-bank-statement"
+    stable_seconds = 120
+    enabled        = true
+  }
+
+  # Example: Watch for member data exports
+  "member-exports" = {
+    description    = "Watch for member data export files from core"
+    schedule       = "rate(10 minutes)"
+    secret_name    = "sftp/core-system"
+    path           = "/exports/members"
+    patterns       = ["MEMBER_EXPORT_*.dat", "MEMBER_*.csv"]
+    trigger_job_id = "process-member-export"
+    stable_seconds = 300 # Large files, wait 5 minutes
+    enabled        = true
+  }
+}

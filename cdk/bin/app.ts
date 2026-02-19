@@ -76,3 +76,44 @@ const stack = new SchedulerStack(app, `LambdaScheduler-${environment}`, {
 //     delete_after_transfer: true,
 //   },
 // });
+
+// =============================================================================
+// File Watches (SMA Resource Manager replacement)
+// =============================================================================
+// Monitor SFTP directories for new files and trigger jobs when files arrive
+
+// Example: Watch for vendor files and trigger processing job
+// stack.addFileWatch({
+//   watchId: "vendor-files",
+//   description: "Watch for new vendor CSV files",
+//   schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
+//   secretName: "sftp/vendor-server",
+//   path: "/outbound",
+//   patterns: ["VENDOR_*.csv", "VENDOR_*.txt"],
+//   triggerJobId: "process-vendor-file",
+//   stableSeconds: 60,
+// });
+
+// Example: Watch for bank statement files
+// stack.addFileWatch({
+//   watchId: "bank-statements",
+//   description: "Watch for daily bank statement files",
+//   schedule: events.Schedule.rate(cdk.Duration.minutes(15)),
+//   secretName: "sftp/bank-server",
+//   path: "/statements",
+//   patterns: ["STMT_*.csv"],
+//   triggerJobId: "import-bank-statement",
+//   stableSeconds: 120,
+// });
+
+// Example: Watch for member data exports from core system
+// stack.addFileWatch({
+//   watchId: "member-exports",
+//   description: "Watch for member data export files from core",
+//   schedule: events.Schedule.rate(cdk.Duration.minutes(10)),
+//   secretName: "sftp/core-system",
+//   path: "/exports/members",
+//   patterns: ["MEMBER_EXPORT_*.dat", "MEMBER_*.csv"],
+//   triggerJobId: "process-member-export",
+//   stableSeconds: 300, // Large files, wait 5 minutes
+// });

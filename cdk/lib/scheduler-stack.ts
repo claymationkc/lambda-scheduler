@@ -6,6 +6,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as events from "aws-cdk-lib/aws-events";
 import * as targets from "aws-cdk-lib/aws-events-targets";
 import * as s3deploy from "aws-cdk-lib/aws-s3-deployment";
+import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import { Construct } from "constructs";
 import * as path from "path";
 
@@ -30,10 +31,24 @@ export interface ScheduledJobConfig {
   enabled?: boolean;
 }
 
+export interface FileWatchConfig {
+  watchId: string;
+  description: string;
+  schedule: events.Schedule;
+  secretName: string;
+  path: string;
+  patterns: string[];
+  triggerJobId: string;
+  stableSeconds?: number;
+  enabled?: boolean;
+}
+
 export class SchedulerStack extends cdk.Stack {
   public readonly configBucket: s3.Bucket;
   public readonly schedulerFunction: lambda.Function;
   public readonly sftpTransferFunction: lambda.Function;
+  public readonly fileWatcherFunction: lambda.Function;
+  public readonly seenFilesTable: dynamodb.Table;
 
   constructor(scope: Construct, id: string, props: SchedulerStackProps) {
     super(scope, id, props);
@@ -188,6 +203,83 @@ export class SchedulerStack extends cdk.Stack {
       logGroup: sftpLogGroup,
     });
 
+    // ==========================================================================
+    // File Watcher (SMA Resource Manager replacement)
+    // ==========================================================================
+
+    // DynamoDB table to track seen files
+    this.seenFilesTable = new dynamodb.Table(this, "SeenFilesTable", {
+      tableName: `file-watcher-seen-files-${environment}`,
+      partitionKey: { name: "watch_id", type: dynamodb.AttributeType.STRING },
+      sortKey: { name: "file_id", type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      timeToLiveAttribute: "ttl",
+      removalPolicy:
+        environment === "prod"
+          ? cdk.RemovalPolicy.RETAIN
+          : cdk.RemovalPolicy.DESTROY,
+    });
+
+    const fileWatcherLogGroup = new logs.LogGroup(this, "FileWatcherLogGroup", {
+      logGroupName: `/aws/lambda/file-watcher-${environment}`,
+      retention: logs.RetentionDays.ONE_MONTH,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
+    const fileWatcherRole = new iam.Role(this, "FileWatcherRole", {
+      assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
+      description: "Role for File Watcher Lambda function",
+    });
+
+    fileWatcherRole.addManagedPolicy(
+      iam.ManagedPolicy.fromAwsManagedPolicyName(
+        "service-role/AWSLambdaBasicExecutionRole"
+      )
+    );
+
+    // DynamoDB permissions
+    this.seenFilesTable.grantReadWriteData(fileWatcherRole);
+
+    // Secrets Manager permissions for SFTP credentials
+    fileWatcherRole.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ["secretsmanager:GetSecretValue"],
+        resources: [`arn:aws:secretsmanager:${this.region}:${this.account}:secret:sftp/*`],
+      })
+    );
+
+    // Permission to invoke the scheduler Lambda
+    this.schedulerFunction.grantInvoke(fileWatcherRole);
+
+    this.fileWatcherFunction = new lambda.Function(this, "FileWatcherFunction", {
+      functionName: `file-watcher-${environment}`,
+      runtime: lambda.Runtime.PYTHON_3_12,
+      handler: "handler.handler",
+      code: lambda.Code.fromAsset(
+        path.join(__dirname, "../../lambda/file-watcher"),
+        {
+          bundling: {
+            image: lambda.Runtime.PYTHON_3_12.bundlingImage,
+            command: [
+              "bash",
+              "-c",
+              "pip install -r requirements.txt -t /asset-output && cp -r . /asset-output",
+            ],
+          },
+        }
+      ),
+      role: fileWatcherRole,
+      timeout: cdk.Duration.minutes(5),
+      memorySize: 256,
+      environment: {
+        ENVIRONMENT: environment,
+        SEEN_FILES_TABLE: this.seenFilesTable.tableName,
+        SCHEDULER_FUNCTION: this.schedulerFunction.functionName,
+      },
+      logGroup: fileWatcherLogGroup,
+    });
+
     // Outputs
     new cdk.CfnOutput(this, "ConfigBucketName", {
       value: this.configBucket.bucketName,
@@ -202,6 +294,16 @@ export class SchedulerStack extends cdk.Stack {
     new cdk.CfnOutput(this, "SftpTransferFunctionArn", {
       value: this.sftpTransferFunction.functionArn,
       description: "SFTP Transfer Lambda function ARN",
+    });
+
+    new cdk.CfnOutput(this, "FileWatcherFunctionArn", {
+      value: this.fileWatcherFunction.functionArn,
+      description: "File Watcher Lambda function ARN",
+    });
+
+    new cdk.CfnOutput(this, "SeenFilesTableName", {
+      value: this.seenFilesTable.tableName,
+      description: "DynamoDB table for tracking seen files",
     });
   }
 
@@ -271,6 +373,57 @@ export class SchedulerStack extends cdk.Stack {
       destinationBucket: this.configBucket,
       prune: false, // Don't delete other configs
     });
+
+    return rule;
+  }
+
+  /**
+   * Add a file watch to monitor an SFTP directory for new files.
+   *
+   * This creates an EventBridge rule that invokes the file watcher Lambda
+   * on the specified schedule. When new files matching the patterns are
+   * detected, the specified job is triggered.
+   *
+   * @param config The file watch configuration
+   */
+  public addFileWatch(config: FileWatchConfig): events.Rule {
+    const {
+      watchId,
+      description,
+      schedule,
+      secretName,
+      path: watchPath,
+      patterns,
+      triggerJobId,
+      stableSeconds = 60,
+      enabled = true,
+    } = config;
+
+    // Create EventBridge rule to invoke file watcher
+    const rule = new events.Rule(this, `FileWatch-${watchId}`, {
+      ruleName: `file-watch-${watchId}`,
+      description,
+      schedule,
+      enabled,
+    });
+
+    // Add file watcher Lambda as target with watch config
+    rule.addTarget(
+      new targets.LambdaFunction(this.fileWatcherFunction, {
+        event: events.RuleTargetInput.fromObject({
+          watches: [
+            {
+              watch_id: watchId,
+              secret_name: secretName,
+              path: watchPath,
+              patterns,
+              trigger_job_id: triggerJobId,
+              stable_seconds: stableSeconds,
+            },
+          ],
+        }),
+      })
+    );
 
     return rule;
   }

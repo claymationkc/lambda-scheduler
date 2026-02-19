@@ -47,3 +47,18 @@ variable "scheduled_jobs" {
   }))
   default = {}
 }
+
+variable "file_watches" {
+  description = "Map of file watches to monitor SFTP directories for new files"
+  type = map(object({
+    description    = string
+    schedule       = string # How often to poll (e.g., "rate(5 minutes)")
+    secret_name    = string # Secrets Manager secret for SFTP credentials
+    path           = string # Directory to watch
+    patterns       = list(string) # File patterns to match (e.g., ["*.csv", "VENDOR_*.txt"])
+    trigger_job_id = string # Job ID to trigger when new file is found
+    stable_seconds = optional(number, 60) # Wait for file to be stable before triggering
+    enabled        = optional(bool, true)
+  }))
+  default = {}
+}

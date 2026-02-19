@@ -37,3 +37,23 @@ output "sftp_transfer_function_arn" {
   description = "SFTP Transfer Lambda function ARN"
   value       = aws_lambda_function.sftp_transfer.arn
 }
+
+output "file_watcher_function_name" {
+  description = "File Watcher Lambda function name"
+  value       = aws_lambda_function.file_watcher.function_name
+}
+
+output "file_watcher_function_arn" {
+  description = "File Watcher Lambda function ARN"
+  value       = aws_lambda_function.file_watcher.arn
+}
+
+output "seen_files_table_name" {
+  description = "DynamoDB table for tracking seen files"
+  value       = aws_dynamodb_table.seen_files.name
+}
+
+output "file_watch_rule_arns" {
+  description = "Map of file watch IDs to EventBridge rule ARNs"
+  value       = { for k, v in aws_cloudwatch_event_rule.file_watches : k => v.arn }
+}
